@@ -3,7 +3,7 @@ $compiler = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $dir = Join-Path $PSScriptRoot ('verify-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 New-Item -ItemType Directory -Path $dir | Out-Null
 $exe = Join-Path $dir 'InstallerTests.exe'
-$sources = 'SafeFs.cs','Package.cs','PatchActions.cs','Tests.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$sources = 'SafeFs.cs','Package.cs','S9Delta.cs','SteamOriginals.cs','PatchActions.cs','Tests.cs' | ForEach-Object { Join-Path $PSScriptRoot $_ }
 & $compiler /nologo /codepage:65001 /langversion:5 /target:exe "/out:$exe" /reference:System.IO.Compression.dll @sources
 if ($LASTEXITCODE -ne 0) { throw "Test compile exited with code $LASTEXITCODE." }
 & $exe $dir

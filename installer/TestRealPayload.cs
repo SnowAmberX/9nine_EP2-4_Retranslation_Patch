@@ -58,7 +58,7 @@ internal static class TestRealPayload
             + Environment.NewLine + status.Message);
     }
 
-    static void CheckEpisode(Assembly installer, Episode episode, string fixture)
+    static void CheckEpisode(Assembly installer, Episode episode, string fixture, string originalDirectory)
     {
         Func<Episode, Stream> getResource = part => installer.GetManifestResourceStream(part.ResourceName);
         string hash;
@@ -80,7 +80,11 @@ internal static class TestRealPayload
         var originals = CreateOriginals(episode, game, manifest);
         var before = new HashSet<string>(Directory.GetFileSystemEntries(game), StringComparer.OrdinalIgnoreCase);
 
-        var install = new PatchActions(getResource, _ => false);
+        var install = new PatchActions(getResource, _ => false, (part, _, assets) =>
+        {
+            Require(originalDirectory != null, "差分安装器的隔离验证需要 -OriginalDirectory。");
+            return assets.ReadOriginals(Path.Combine(originalDirectory, part.Number.ToString(), "original"));
+        });
         CheckStatus(install, episode, game, InstallState.Available, "安装前");
         install.Install(episode, game);
         CheckOriginals(originals, "安装");
@@ -103,15 +107,23 @@ internal static class TestRealPayload
     public static int Main(string[] args)
     {
         Console.OutputEncoding = Utf8;
-        if (args.Length != 1)
+        if (args.Length < 1 || args.Length > 2)
         {
-            Console.Error.WriteLine("用法：TestRealPayload.exe <工作区内安装器 EXE>");
+            Console.Error.WriteLine("用法：TestRealPayload.exe <工作区内安装器 EXE> [本次工作区原版导出目录]");
             return 2;
         }
 
         try
         {
             string fixture = AppDomain.CurrentDomain.BaseDirectory;
+            string originalDirectory = args.Length == 2 ? Path.GetFullPath(args[1]) : null;
+            if (originalDirectory != null)
+            {
+                string workspace = new DirectoryInfo(fixture).Parent.Parent.Parent.FullName;
+                string prefix = workspace.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                Require(originalDirectory.StartsWith(prefix, StringComparison.OrdinalIgnoreCase),
+                    "原版导出目录须位于安装器项目的工作区内。");
+            }
             string installerPath = CheckedInstallerPath(args[0], new DirectoryInfo(fixture).Parent.FullName);
             using (new SafeFs.PinnedPath(Path.GetDirectoryName(installerPath)))
             using (SafeFs.ReadFile(installerPath))
@@ -124,7 +136,7 @@ internal static class TestRealPayload
                 bool failed = false;
                 foreach (var part in Episode.Known)
                 {
-                    try { CheckEpisode(installer, part, fixture); }
+                    try { CheckEpisode(installer, part, fixture, originalDirectory); }
                     catch (Exception error)
                     {
                         failed = true;

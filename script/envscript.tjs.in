@@ -2,7 +2,6 @@
     var patch = global.System.exePath + "video/_patch/";
     global.Storages.addAutoPath(patch + "main/");
     global.Storages.addAutoPath(patch + "scn/");
-    global.Storages.addAutoPath(patch + "font/");
 @@SCENARIO_PATH@@
 
     global.sakuraRegisterSimplifiedChinese = function() {
@@ -26,20 +25,8 @@
     };
 
     global.sakuraLoadSimplifiedFonts = function() {
-        var boldFile = "SourceHanSansCN-Bold.otf";
-        var mediumFile = "SourceHanSansCN-Medium.otf";
-        var bold = "Source Han Sans CN";
-        var medium = "Source Han Sans CN";
-        try { global.System.addFont(boldFile); } catch (e) {}
-        try { global.System.addFont(mediumFile); } catch (e) {}
-        try {
-            global.PreRenderFontEx.AddTrueTypeFont("9nineSC-B", "Source Han Sans CN", boldFile, 0);
-            bold = "9nineSC-B";
-        } catch (e) {}
-        try {
-            global.PreRenderFontEx.AddTrueTypeFont("9nineSC-M", "Source Han Sans CN", mediumFile, 0);
-            medium = "9nineSC-M";
-        } catch (e) {}
+        var bold = "Microsoft YaHei UI";
+        var medium = "Microsoft YaHei UI";
         try { global.LanguageDefaultFontFaceMap["sc"] = bold; } catch (e) {}
         try { global.LanguageNameFontFaceMap["sc"] = medium; } catch (e) {}
         try { global.MessageDefaultFontFaceMap["sc"] = bold; } catch (e) {}

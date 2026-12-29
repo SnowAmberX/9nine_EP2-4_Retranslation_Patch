@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -115,11 +116,15 @@ namespace SakuraSteam
             internal string Relative, Hash;
             internal long Length;
             internal ZipArchiveEntry Entry;
+            internal S9Delta Delta;
+            internal string Original;
         }
 
         internal readonly Dictionary<string, FileRecord> Files = new Dictionary<string, FileRecord>(SamePath);
         internal readonly HashSet<string> Directories = new HashSet<string>(SamePath);
         readonly byte[] marker;
+
+        internal IEnumerable<FileRecord> Deltas { get { return Files.Values.Where(record => record.Delta != null); } }
 
         internal Package(Episode episode, Stream archive)
         {
@@ -147,10 +152,31 @@ namespace SakuraSteam
                     size += entry.Length;
                     if (size > 160L * 1024 * 1024 || entry.Length > 20L * 1024 * 1024 || Files.Count >= 2048)
                         throw new IOException("内嵌资源超过大小限制。");
-                    AddAncestors(name);
+                    var record = new FileRecord { Relative = name, Length = entry.Length, Entry = entry };
                     using (var source = entry.Open())
-                        Files.Add(name, new FileRecord { Relative = name, Length = entry.Length, Hash = SafeFs.Hash(source), Entry = entry });
+                    {
+                        if (name.EndsWith(".s9", StringComparison.OrdinalIgnoreCase))
+                        {
+                            record.Relative = NormalizeName(entry.FullName.Substring(0, entry.FullName.Length - 3));
+                            record.Original = OriginalName(episode, record.Relative);
+                            record.Delta = S9Delta.Inspect(source);
+                            record.Length = record.Delta.FinalLength;
+                            record.Hash = record.Delta.FinalHash;
+                        }
+                        else
+                        {
+                            record.Hash = SafeFs.Hash(source);
+                        }
+                    }
+                    if (Files.ContainsKey(record.Relative) || SamePath.Equals(record.Relative, OwnerFile))
+                        throw new IOException("内嵌资源的安装目标重复：" + record.Relative);
+                    AddAncestors(record.Relative);
+                    Files.Add(record.Relative, record);
                 }
+                if (Deltas.Select(record => record.Original).Distinct(SamePath).Count() != Deltas.Count()
+                    || Deltas.Sum(record => (long)record.Delta.SourceLength) > 256L * 1024 * 1024
+                    || Files.Values.Sum(record => record.Length) > 256L * 1024 * 1024)
+                    throw new IOException("简中差分包含重复的原文件或超出总大小限制。");
                 if (Directories.Any(Files.ContainsKey))
                     throw new IOException("内嵌资源的文件和目录重名。");
 
@@ -178,6 +204,73 @@ namespace SakuraSteam
             }
         }
 
+        static string OriginalName(Episode episode, string target)
+        {
+            if (IsScript(target, episode.ScriptPrefix)) return Path.GetFileName(target);
+            switch (target)
+            {
+                case @"_patch\main\syslangtext_sc.ini": return "syslangtext_cn.ini";
+                case @"_patch\main\help_conf_sc.txt": return "help_conf_cn.txt";
+                case @"_patch\main\help_exch_sc.txt": return "help_exch_cn.txt";
+                default: throw new IOException("内嵌差分不在本作允许导出的文件清单中：" + target);
+            }
+        }
+
+        internal Dictionary<string, byte[]> ReadOriginals(string root)
+        {
+            using (new SafeFs.PinnedPath(root)) return ReadPinnedOriginals(root);
+        }
+
+        internal Dictionary<string, byte[]> ReadPinnedOriginals(string root, Dictionary<string, string> exported = null)
+        {
+            var originals = new Dictionary<string, byte[]>(SamePath);
+            foreach (var record in Deltas)
+            {
+                string path = Path.Combine(root, exported == null ? record.Original : exported[record.Original]);
+                using (var file = SafeFs.ReadFile(path))
+                {
+                    SafeFs.RequireNoNamedStreams(file.SafeFileHandle, path);
+                    if (file.Length != record.Delta.SourceLength)
+                        throw new IOException("原游戏文件的大小与简中差分不匹配：" + record.Original);
+                    var data = new byte[record.Delta.SourceLength];
+                    int offset = 0;
+                    while (offset < data.Length)
+                    {
+                        int count = file.Read(data, offset, data.Length - offset);
+                        if (count == 0) throw new EndOfStreamException("原游戏文件提前结束：" + record.Original);
+                        offset += count;
+                    }
+                    record.Delta.CheckSource(data, record.Original);
+                    originals.Add(record.Original, data);
+                }
+            }
+            return originals;
+        }
+
+        internal void CheckReconstruction(Dictionary<string, byte[]> originals)
+        {
+            foreach (var record in Deltas)
+            {
+                byte[] original = RequireOriginal(record, originals);
+                using (var sha = SHA256.Create())
+                using (var input = record.Entry.Open())
+                using (var hashing = new CryptoStream(Stream.Null, sha, CryptoStreamMode.Write))
+                {
+                    record.Delta.Apply(input, original, hashing, record.Original);
+                    hashing.FlushFinalBlock();
+                    if (BitConverter.ToString(sha.Hash).Replace("-", "") != record.Hash)
+                        throw new IOException("简中差分的目标文件哈希不符：" + record.Relative);
+                }
+            }
+        }
+
+        static byte[] RequireOriginal(FileRecord record, Dictionary<string, byte[]> originals)
+        {
+            byte[] original;
+            if (originals == null || !originals.TryGetValue(record.Original, out original))
+                throw new IOException("缺少应用简中差分所需的原文件：" + record.Original);
+            return original;
+        }
         static string NormalizeName(string name)
         {
             if (String.IsNullOrEmpty(name) || name.IndexOf('\\') >= 0 || name.Length > 180)
@@ -210,7 +303,7 @@ namespace SakuraSteam
                 Directories.Add(parent);
         }
 
-        internal void Stage(string root)
+        internal void Stage(string root, Dictionary<string, byte[]> originals)
         {
             foreach (var folder in Directories.OrderBy(name => name.Length))
             {
@@ -225,7 +318,14 @@ namespace SakuraSteam
                 using (var input = record.Entry == null ? (Stream)new MemoryStream(marker) : record.Entry.Open())
                 using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    input.CopyTo(output);
+                    if (record.Delta == null)
+                    {
+                        input.CopyTo(output);
+                    }
+                    else
+                    {
+                        record.Delta.Apply(input, RequireOriginal(record, originals), output, record.Original);
+                    }
                     output.Flush(true);
                 }
             }

@@ -87,7 +87,7 @@ def copy_dialogue(name, src, dst, stats):
     unformatted = plain(text)
     if len(dst[2][2]) == 4 or text != unformatted:
         language.extend((unformatted, unformatted))
-    dst[2][2] = language
+    dst[2].append(language)
     stats["dialogue"] += 1
     if isinstance(speaker, str):
         stats["speakers"] += 1
@@ -114,32 +114,15 @@ def copy_options(name, source, target, stats):
                 f"{name}: unsupported option language")
         text = src["text"]
         require(isinstance(text, str), f"{name}: non-text source option")
-        languages[2] = {"searchtext": plain(text), "speechtext": plain(text), "text": text}
+        languages.append({"searchtext": plain(text), "speechtext": plain(text), "text": text})
         stats["options"] += 1
 
 
-def masked(value):
-    return {
-        **value,
-        "scenes": [
-            {
-                **scene,
-                **({"texts":[row[:2] + [[*row[2][:2]]] + row[3:] for row in scene["texts"]]} if "texts" in scene else {}),
-                **({"selects":[{**option, "language": option["language"][:2]} if "language" in option else option
-                               for option in scene["selects"]]} if "selects" in scene else {}),
-            }
-            for scene in value["scenes"]
-        ],
-    }
-
-
-def convert(name, source_data, template_data, stats):
+def convert(name, source_data, original, stats):
     source = Psb(source_data).root
-    template = Psb(template_data)
-    target = template.root
-    require(template.version == 3 and source["name"] == target["name"] == name.removesuffix(".scn"),
-            f"{name}: invalid script identity or template version")
-    canonical = masked(target)
+    target = original.root
+    require(original.version == 3 and source["name"] == target["name"] == name.removesuffix(".scn"),
+            f"{name}: invalid script identity or game version")
     originals, destinations, indices = align(name, source, target)
     stats["source_dialogue"] += len(originals)
     stats["reused_dialogue"] += len(indices) - len(set(indices))
@@ -147,15 +130,5 @@ def convert(name, source_data, template_data, stats):
     for (_, row), idx in zip(destinations, indices, strict=True):
         copy_dialogue(name, originals[idx][1], row, stats)
     copy_options(name, source, target, stats)
-    result = template.rebuild(target)
-    decoded = Psb(result)
-    require(decoded.root == target, f"{name}: serialized script data differs")
-    require(masked(decoded.root) == canonical, f"{name}: non-Chinese template data changed")
-    require(decoded.data[decoded.chunk_offsets:] == template.data[template.chunk_offsets:],
-            f"{name}: template resources changed")
-    for (_, row), idx in zip(rows(decoded.root), indices, strict=True):
-        src = originals[idx][1]
-        speaker = src[1] if isinstance(src[1], str) else src[0]
-        require(row[2][2][:2] == [speaker, src[2]], f"{name}: Chinese speaker or text changed")
     stats["scripts"] += 1
-    return result
+    return target

@@ -1,5 +1,10 @@
 # Local inputs, game text, generated game scripts and build artifacts.
 inputs/
+original/
+*.s9
+*.test
+*.armed
+*.jsonl
 build/
 export/
 dist/

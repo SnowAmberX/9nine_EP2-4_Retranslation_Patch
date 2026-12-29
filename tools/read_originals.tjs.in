@@ -1,0 +1,26 @@
+(function(){
+    global.sakuraPrepare = new Timer(function(){
+        global.sakuraPrepare.enabled = false;
+        var files = @@NAMES@@;
+        var dest = global.System.exePath + "video/original/";
+        var log = [];
+        try {
+            if (global.Storages.isExistentStorage(dest + "s9-started.log")) return;
+            log.add("started");
+            log.save(dest + "s9-started.log");
+            for (var i=0; i<files.count; i++) {
+                var name = files[i];
+                global.Storages.exportFile(name, dest + name);
+                log.add(name);
+            }
+            log.add("ok " + files.count);
+            log.save(dest + "s9-complete.log");
+        } catch(e) {
+            try { log.save(dest + "s9-error.log"); } catch(ignore) {}
+        }
+        global.System.exit();
+    }, "");
+    global.sakuraPrepare.interval = 4200;
+    global.sakuraPrepare.enabled = true;
+    return %[];
+})()

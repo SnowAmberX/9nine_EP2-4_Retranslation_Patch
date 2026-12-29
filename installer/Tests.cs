@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
@@ -292,6 +295,225 @@ internal static class InstallerTests
         AssertNoStaging(game);
     }
 
+    static readonly byte[] DeltaSource = Utf8.GetBytes("Original");
+    static readonly byte[] DeltaTarget = Utf8.GetBytes("Or+inal");
+
+    static byte[] DeltaBytes(string defect = null)
+    {
+        using (var memory = new MemoryStream())
+        using (var writer = new BinaryWriter(memory, Utf8, true))
+        using (var sha = SHA256.Create())
+        {
+            writer.Write(new[] { (byte)'S', (byte)'9', (byte)'D', (byte)'1' });
+            writer.Write(DeltaSource.Length);
+            writer.Write(DeltaTarget.Length);
+            writer.Write(sha.ComputeHash(DeltaSource));
+            writer.Write(defect == "target" ? new byte[32] : sha.ComputeHash(DeltaTarget));
+            writer.Write(2);
+            writer.Write(defect == "range" ? DeltaSource.Length : 0);
+            writer.Write(-1);
+            if (defect == "truncated") return memory.ToArray();
+            writer.Write((byte)'+');
+            writer.Write(4);
+            writer.Write(4);
+            writer.Write(0);
+            if (defect == "trailing") writer.Write((byte)'!');
+            return memory.ToArray();
+        }
+    }
+
+    static Stream DeltaPackage(string defect = null)
+    {
+        var memory = new MemoryStream();
+        using (var zip = new ZipArchive(memory, ZipArchiveMode.Create, true))
+        {
+            var data = DeltaBytes(defect);
+            foreach (var name in new[] { "_patch/scn/b01.txt.scn.s9", "_patch/main/help_conf_sc.txt.s9" })
+            {
+                using (var entry = zip.CreateEntry(name).Open())
+                    entry.Write(data, 0, data.Length);
+            }
+            using (var entry = zip.CreateEntry("envscript.tjs").Open())
+            using (var writer = new StreamWriter(entry, Utf8))
+                writer.Write("isolated test entry");
+        }
+        memory.Position = 0;
+        return memory;
+    }
+
+    static void DeltaInstallRestore(string game)
+    {
+        string source = Path.Combine(Directory.GetParent(Directory.GetParent(game).Parent.FullName).FullName, "local-originals");
+        Directory.CreateDirectory(source);
+        string script = Path.Combine(source, "b01.txt.scn");
+        string help = Path.Combine(source, "help_conf_cn.txt");
+        File.WriteAllBytes(script, DeltaSource);
+        File.WriteAllBytes(help, DeltaSource);
+
+        var actions = new PatchActions(_ => DeltaPackage(), _ => false, (part, path, pack) => pack.ReadOriginals(source));
+        Check(actions.Inspect(Episode, game).State == InstallState.Available, "A delta ZIP must inspect without exporting.");
+        Check(actions.Install(Episode, game) == "安装完成", "Delta install did not succeed.");
+        string video = Path.Combine(game, "video");
+        Check(File.ReadAllText(Path.Combine(video, "_patch", "scn", "b01.txt.scn")) == "Or+inal", "Delta script output mismatch.");
+        Check(File.ReadAllText(Path.Combine(video, "_patch", "main", "help_conf_sc.txt")) == "Or+inal", "Delta UI output mismatch.");
+        Check(Directory.GetFiles(video, "*.s9", SearchOption.AllDirectories).Length == 0, "A raw delta file was installed.");
+        Check(File.ReadAllText(script) == "Original" && File.ReadAllText(help) == "Original", "Original fixture files changed.");
+        File.Delete(script);
+        File.Delete(help);
+        var reopened = new PatchActions(_ => DeltaPackage(), _ => false);
+        Check(reopened.Inspect(Episode, game).State == InstallState.Installed, "Reopen unexpectedly needed originals.");
+        Check(reopened.Restore(Episode, game) == "已恢复原版", "Delta restore unexpectedly needed originals.");
+        Check(!Directory.Exists(video), "Delta patch directory remained after restoration.");
+        AssertNoStaging(game);
+    }
+
+    static void InvalidDeltas(string game)
+    {
+        var originals = new Dictionary<string, byte[]> {
+            { "b01.txt.scn", DeltaSource },
+            { "help_conf_cn.txt", DeltaSource }
+        };
+        Func<Episode, string, Package, Dictionary<string, byte[]>> load = (part, path, pack) => originals;
+        foreach (string defect in new[] { "range", "truncated", "trailing", "target" })
+        {
+            var actions = new PatchActions(_ => DeltaPackage(defect), _ => false, load);
+            ExpectRefused(() => actions.Install(Episode, game));
+            Check(!Directory.Exists(Path.Combine(game, "video")), "An invalid delta was published: " + defect);
+            AssertNoStaging(game);
+        }
+        originals["help_conf_cn.txt"] = Utf8.GetBytes("Modified");
+        var wrongSource = new PatchActions(_ => DeltaPackage(), _ => false, load);
+        ExpectRefused(() => wrongSource.Install(Episode, game));
+        Check(!Directory.Exists(Path.Combine(game, "video")), "A mismatched original was published.");
+        AssertNoStaging(game);
+    }
+
+    static bool WriteSimulatedExports(string game, bool interruptAfterConsumption = false)
+    {
+        string video = Path.Combine(game, "video");
+        byte[] bytes = File.ReadAllBytes(Path.Combine(video, "envscript.tjs"));
+        Check(bytes[0] == 0xff && bytes[1] == 0xfe, "The temporary entry must be UTF-16LE with a BOM.");
+        string script = Encoding.Unicode.GetString(bytes, 2, bytes.Length - 2);
+        Check(script.Contains("interval = 4200") && script.Contains("global.System.exit()"), "Missing temporary launch control.");
+        var consumption = Regex.Match(script, "exportFile\\(out \\+ \"([^\"]+\\.armed)\", out \\+ \"([^\"]+\\.used)\"\\);");
+        Check(consumption.Success, "The temporary entry must consume its arm marker.");
+        string armed = consumption.Groups[1].Value;
+        string used = consumption.Groups[2].Value;
+        Check(Path.ChangeExtension(armed, ".used") == used, "The consume marker must belong to the same export session.");
+        string beforeConsumption = script.Substring(0, consumption.Index);
+        Check(beforeConsumption.Contains("if (!global.Storages.isExistentStorage(out + \"" + armed + "\")) return;")
+            && beforeConsumption.Contains("if (global.Storages.isExistentStorage(out + \"" + used + "\")) return;")
+            && !beforeConsumption.Contains("System.exit"), "An unarmed or consumed export must return before exiting.");
+        var exports = Regex.Matches(script, "exportFile\\(\"([^\"]+)\", out \\+ \"([^\"]+)\"\\);");
+        Check(exports.Count == 2, "Unexpected number of requested original files.");
+        string afterConsumption = script.Substring(consumption.Index + consumption.Length,
+            exports[0].Index - consumption.Index - consumption.Length);
+        Check(afterConsumption.Contains("if (!global.Storages.isExistentStorage(out + \"" + used + "\")) return;")
+            && afterConsumption.Contains("} catch(e) { return; }"), "A failed consumption must return without exiting.");
+        foreach (Match entry in exports)
+        {
+            string source = entry.Groups[1].Value;
+            string target = entry.Groups[2].Value;
+            Check(source == "b01.txt.scn" || source == "help_conf_cn.txt", "Unexpected requested Steam asset.");
+            Check(target != source && target.StartsWith("local-") && target.EndsWith(".test"), "Export name can collide with the virtual archive.");
+            Check(beforeConsumption.Contains("if (global.Storages.isExistentStorage(out + \"" + target + "\")) return;"),
+                "An occupied output path must return before consuming or exiting.");
+        }
+
+        string armedPath = Path.Combine(video, armed);
+        string usedPath = Path.Combine(video, used);
+        if (!File.Exists(armedPath) || File.Exists(usedPath)) return false;
+        foreach (Match entry in exports)
+            if (File.Exists(Path.Combine(video, entry.Groups[2].Value))) return false;
+        File.Copy(armedPath, usedPath);
+        if (!interruptAfterConsumption)
+            foreach (Match entry in exports)
+                File.WriteAllBytes(Path.Combine(video, entry.Groups[2].Value), DeltaSource);
+        return true;
+    }
+
+    static void SimulatedSteamExport(string game)
+    {
+        bool started = false;
+        var actions = new PatchActions(_ => DeltaPackage(), _ => false, (part, path, pack) =>
+            SteamOriginals.Export(part, path, pack, (ignored, location) =>
+            {
+                started = true;
+                Check(WriteSimulatedExports(location), "The initial launch did not export.");
+                Check(!WriteSimulatedExports(location), "A second launch repeated an already consumed export.");
+            }, _ => false, TimeSpan.FromSeconds(1)));
+        Check(actions.Install(Episode, game) == "安装完成" && started, "Simulated Steam export did not complete.");
+        string video = Path.Combine(game, "video");
+        Check(Directory.GetFiles(video, "*", SearchOption.TopDirectoryOnly).Length == 2,
+            "The installation retained temporary export files.");
+        Check(actions.Restore(Episode, game) == "已恢复原版", "Restore did not remove the reconstructed package.");
+        AssertNoStaging(game);
+    }
+
+    static void ExportTimeout(string game)
+    {
+        bool pending = false;
+        var actions = new PatchActions(_ => DeltaPackage(), _ => pending, (part, path, pack) =>
+            SteamOriginals.Export(part, path, pack, (ignored, location) => { pending = true; },
+                _ => pending, TimeSpan.Zero));
+        ExpectRefused(() => actions.Install(Episode, game));
+        string video = Path.Combine(game, "video");
+        Check(Directory.GetFiles(video, "*.armed").Length == 0, "A timed-out extraction remained armed.");
+        Check(File.Exists(Path.Combine(video, "envscript.tjs")), "A running session should retain its temporary entry.");
+        AssertNoStaging(game);
+    }
+
+    static void ExportInterruptedAfterConsumption(string game)
+    {
+        bool pending = false;
+        var actions = new PatchActions(_ => DeltaPackage(), _ => pending, (part, path, pack) =>
+            SteamOriginals.Export(part, path, pack, (ignored, location) =>
+            {
+                Check(WriteSimulatedExports(location, true), "The interrupted launch did not consume its marker.");
+                string video = Path.Combine(location, "video");
+                Check(Directory.GetFiles(video, "local-*.test").Length == 0, "The interruption should precede all asset exports.");
+                Check(!WriteSimulatedExports(location), "A future launch restarted an interrupted consumed export.");
+                pending = true;
+            }, _ => pending, TimeSpan.Zero));
+        ExpectRefused(() => actions.Install(Episode, game));
+        string retained = Path.Combine(game, "video");
+        Check(Directory.GetFiles(retained, "*.armed").Length == 0, "The interrupted export remained armed.");
+        Check(Directory.GetFiles(retained, "*.used").Length == 1, "The consumed marker was not retained.");
+        AssertNoStaging(game);
+    }
+
+    static void ExportMarkerMismatch(string game)
+    {
+        var actions = new PatchActions(_ => DeltaPackage(), _ => false, (part, path, pack) =>
+            SteamOriginals.Export(part, path, pack, (ignored, location) =>
+            {
+                WriteSimulatedExports(location);
+                string marker = Directory.GetFiles(Path.Combine(location, "video"), "*.used").Single();
+                File.WriteAllText(marker, new string('x', (int)new FileInfo(marker).Length), Utf8);
+            }, _ => false, TimeSpan.FromSeconds(1)));
+        ExpectRefused(() => actions.Install(Episode, game));
+        string retained = Path.Combine(game, "video");
+        Check(!Directory.Exists(Path.Combine(retained, "_patch")), "A consumed marker with the wrong hash was accepted.");
+        Check(File.ReadAllText(Directory.GetFiles(retained, "*.used").Single()) == "xxxxxxxx", "Altered marker was removed.");
+        Check(Directory.GetFiles(retained, "*.armed").Length == 0, "Refused export remained armed.");
+        AssertNoStaging(game);
+    }
+
+    static void ExportExtraFile(string game)
+    {
+        var actions = new PatchActions(_ => DeltaPackage(), _ => false, (part, path, pack) =>
+            SteamOriginals.Export(part, path, pack, (ignored, location) =>
+            {
+                WriteSimulatedExports(location);
+                File.WriteAllText(Path.Combine(location, "video", "user.txt"), "untouched", Utf8);
+            }, _ => false, TimeSpan.FromSeconds(1)));
+        ExpectRefused(() => actions.Install(Episode, game));
+        string video = Path.Combine(game, "video");
+        Check(File.ReadAllText(Path.Combine(video, "user.txt")) == "untouched", "Extra file was removed.");
+        Check(Directory.GetFiles(video, "*.armed").Length == 0, "A refused extraction remained armed.");
+        AssertNoStaging(game);
+    }
+
     static void Reparse(string game, string isolatedDestination)
     {
         var actions = Actions(_ => false);
@@ -328,7 +550,14 @@ internal static class InstallerTests
             new KeyValuePair<string, Action<string>>("alternate_streams_preserved", AlternateStreams),
             new KeyValuePair<string, Action<string>>("build_mismatch_update_restore", Version),
             new KeyValuePair<string, Action<string>>("process_guard_rollback", RunningAndRollback),
-            new KeyValuePair<string, Action<string>>("cross_episode_malformed_payload", InvalidPayload)
+            new KeyValuePair<string, Action<string>>("cross_episode_malformed_payload", InvalidPayload),
+            new KeyValuePair<string, Action<string>>("delta_install_and_reopen_restore", DeltaInstallRestore),
+            new KeyValuePair<string, Action<string>>("delta_corruption_and_source_mismatch", InvalidDeltas),
+            new KeyValuePair<string, Action<string>>("simulated_steam_export", SimulatedSteamExport),
+            new KeyValuePair<string, Action<string>>("export_timeout_disarms", ExportTimeout),
+            new KeyValuePair<string, Action<string>>("export_interrupted_after_consumption", ExportInterruptedAfterConsumption),
+            new KeyValuePair<string, Action<string>>("export_marker_hash_mismatch", ExportMarkerMismatch),
+            new KeyValuePair<string, Action<string>>("export_extra_file_preserved", ExportExtraFile)
         };
         foreach (var test in tests)
         {

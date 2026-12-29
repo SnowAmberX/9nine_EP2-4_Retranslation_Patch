@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: TargetFramework(".NETFramework,Version=v4.8")]
 [assembly: AssemblyTitle("9-nine- 樱空简中 · Steam 版")]
 [assembly: AssemblyProduct("9-nine- 樱空简中 · Steam 版")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace SakuraSteam
 {
@@ -23,7 +23,7 @@ namespace SakuraSteam
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             var resources = Assembly.GetExecutingAssembly();
-            var actions = new PatchActions(episode => resources.GetManifestResourceStream(episode.ResourceName), Steam.IsRunning);
+            var actions = new PatchActions(episode => resources.GetManifestResourceStream(episode.ResourceName), Steam.IsRunning, SteamOriginals.Load);
             Application.Run(new InstallerWindow(actions));
         }
     }
@@ -87,7 +87,7 @@ namespace SakuraSteam
             heading.RowStyles.Add(new RowStyle(SizeType.Percent, 58));
             heading.RowStyles.Add(new RowStyle(SizeType.Percent, 42));
             heading.Controls.Add(MakeLabel(WindowTitle, 19F, Color.White, true), 0, 0);
-            heading.Controls.Add(MakeLabel("非官方 · 仅限自用。安装或恢复前，请先退出游戏。", 10F, Color.FromArgb(218, 222, 248), false), 0, 1);
+            heading.Controls.Add(MakeLabel("非官方 · 仅限自用。安装会逐部启动游戏至标题并自动退出。", 10F, Color.FromArgb(218, 222, 248), false), 0, 1);
             frame.Controls.Add(heading, 0, 0);
 
             var titles = new TableLayoutPanel {
@@ -218,7 +218,7 @@ namespace SakuraSteam
             SetBusy(true, "正在检查 Steam 安装位置…");
             EpisodeStatus[] statuses = await Task.Run(() => Episode.Known.Select(Inspect).ToArray());
             for (int i = 0; i < rows.Count; i++) DisplayStatus(rows[i], statuses[i], initial);
-            SetBusy(false, "只处理勾选的游戏，每部游戏独立核验。");
+            SetBusy(false, "请先退出游戏。安装过程中可能需要等待 Steam 云同步。");
         }
 
         void DisplayStatus(EpisodeRow row, EpisodeStatus status, bool initial)
@@ -237,7 +237,7 @@ namespace SakuraSteam
             var selection = rows.Where(row => row.Selected.Checked && row.Status != null && row.Status.IsDetected)
                 .Select(row => new KeyValuePair<Episode, string>(row.Episode, row.Status.Path)).ToArray();
             if (selection.Length == 0) return;
-            SetBusy(true, original ? "正在逐部核验并恢复原版…" : "正在逐部核验并安装简中…");
+            SetBusy(true, original ? "正在逐部核验并恢复原版…" : "等待游戏导出原文件并自动退出。若 Steam 正在确认或云同步，请稍候…");
 
             string summary = await Task.Run(delegate {
                 var result = new List<string>();

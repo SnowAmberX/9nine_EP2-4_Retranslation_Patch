@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Microsoft.Win32.SafeHandles;
 
 namespace SakuraSteam
@@ -25,11 +26,14 @@ namespace SakuraSteam
         const string RestorePrefix = ".s9-restore-";
         readonly Func<Episode, Stream> openResource;
         readonly Func<Episode, bool> isRunning;
+        readonly Func<Episode, string, Package, Dictionary<string, byte[]>> loadOriginals;
 
-        internal PatchActions(Func<Episode, Stream> resources, Func<Episode, bool> running)
+        internal PatchActions(Func<Episode, Stream> resources, Func<Episode, bool> running,
+            Func<Episode, string, Package, Dictionary<string, byte[]>> originals = null)
         {
             openResource = resources;
             isRunning = running;
+            loadOriginals = originals;
         }
 
         internal EpisodeStatus Inspect(Episode episode, string rawPath)
@@ -91,12 +95,22 @@ namespace SakuraSteam
                         return "已安装，文件校验通过";
                     }
                     RequireNoPending(path);
+                    Dictionary<string, byte[]> originals = null;
+                    if (assets.Deltas.Any())
+                    {
+                        if (loadOriginals == null) throw new IOException("此安装入口没有配置原游戏文件读取方式。");
+                        originals = loadOriginals(episode, path, assets);
+                        RequireStopped(episode);
+                        RequireBuild(episode, Steam.Check(episode, path));
+                        if (SafeFs.Exists(video)) throw new IOException("导出后 video 目录仍在，已停止安装。");
+                        assets.CheckReconstruction(originals);
+                    }
 
                     string stage = Path.Combine(path, StagePrefix + Guid.NewGuid().ToString("N").Substring(0, 16));
                     SafeFs.NewDirectory(stage);
                     try
                     {
-                        using (SafeFs.PinDirectory(stage)) assets.Stage(stage);
+                        using (SafeFs.PinDirectory(stage)) assets.Stage(stage, originals);
                         using (var folder = SafeFs.PinMovableDirectory(stage))
                         {
                             VerifyContents(stage, folder, assets);

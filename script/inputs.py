@@ -1,4 +1,4 @@
-"""Read local, unprotected script containers and the exported Traditional Chinese records."""
+"""Read the supported local Sakura inputs. Never copy an entire source archive."""
 
 import codecs
 import hashlib
@@ -10,9 +10,13 @@ from psb import Atom, FormatError, uint_at
 
 
 NAME_PATTERN = re.compile(rb"(?:[A-Za-z0-9_-]\x00)+" + re.escape(".txt.scn".encode("utf-16-le")))
-RECORD_START = re.compile(r"([DO][0-9]+-[0-9]+-[0-9]+)\|([234])\|")
-RECORD_END = re.compile(r"end\|([0-9]+)\|([0-9]+)\s*")
-FIELD_LENGTH = re.compile(r"(-|[0-9]{1,9}):")
+ORDER = {
+    2: (36, "e3afd62a2cfbcda16d33344243f3a1aa63bfd84ad3177026ecf39229c79ecd5e"),
+    3: (48, "941930e9a1fcfbc01a98db7820356cb9135dc72ba550af0583a9cc0969e3d889"),
+    4: (52, "64227a802ae00821e31b02dc7682d38ea5d6f63121cb66e9997170883deb9f38"),
+}
+
+
 CHART_HEADER = re.compile(r"^\*([^|]+)\|")
 CHART_HEADS = {
     "so": (),
@@ -22,7 +26,12 @@ CHART_HEADS = {
     "na": ("雪色", "雪花", "雪之痕"),
 }
 CHART_SIZE = 0xA432
-CHART_HASH = "73c204d29a0f7da401da42419f40b20a7c8ab5749a866b7bc7aae45e0ac76253"
+PATCH_HASH = {
+    2: "a84170eb97904b8d7d10c197a9db51ed1f71f81ffbd1e8c2b55ccb840044eef0",
+    3: "eeb816cd101faa462ac659fd56d9df331c02f3138dccadf590fd210af6e56441",
+    4: "1db38f016b65d406dd26d3e79a235be4a0b403e4fa2a4d1bf7c3d1445b107099",
+}
+UI = ("syslangtext_cn.ini", "help_conf_cn.txt", "help_exch_cn.txt")
 
 
 def decode_utf16(data, name):
@@ -40,14 +49,24 @@ def read_patch(folder, part):
     data = path.read_bytes()
     if part != 4:
         require(data.startswith(b"MZ"), f"EP{part} 需要已经准备好的原版 EXE 文件")
+    require(hashlib.sha256(data).hexdigest() == PATCH_HASH[part], f"EP{part} 樱空输入与已验证版本不同")
     return data
+
+
+def script_names(data, part):
+    start = 0 if part == 4 else 4_200_000
+    names = sorted(hit.group().decode("utf-16-le") for hit in NAME_PATTERN.finditer(data, start))
+    count, digest = ORDER[part]
+    require(len(names) == count and hashlib.sha256(("\n".join(names) + "\n").encode()).hexdigest() == digest,
+            f"EP{part} 剧本文件名不匹配")
+    return names
 
 
 def read_scripts(data, part, expected_names):
     start = 0 if part == 4 else 4_200_000
     names = [hit.group().decode("utf-16-le") for hit in NAME_PATTERN.finditer(data, start)]
     require(len(names) == len(expected_names) and set(names) == set(expected_names),
-            "樱空补丁与 Steam 模板的剧本名不一致，请检查部数和版本")
+            "樱空补丁与 Steam 游戏的剧本名不一致，请检查部数和版本")
     position = start
     scripts = {}
     total = 0
@@ -73,52 +92,7 @@ def read_scripts(data, part, expected_names):
     return scripts
 
 
-def read_traditional(path):
-    require(path.stat().st_size <= 32 * 1024 * 1024, "繁中导出文件超出支持的大小")
-    text = decode_utf16(path.read_bytes(), path.name)
-    require("\0" not in text, f"{path.name} 包含无效的 NUL 字符")
-    records = {}
-    counts = {"D": 0, "O": 0}
-    cursor = 0
-    while cursor < len(text):
-        end = RECORD_END.fullmatch(text, cursor)
-        if end:
-            require(tuple(map(int, end.groups())) == (counts["D"], counts["O"]), "繁中导出尾部计数不符")
-            return records
-        match = RECORD_START.match(text, cursor)
-        require(match is not None, f"字符偏移 {cursor} 无法读取繁中记录头")
-        key, count = match.groups()
-        require(key not in records and (key[0] != "O" or count == "3"), f"繁中记录 {key} 重复或字段数量不符")
-        cursor = match.end()
-        values = []
-        for _ in range(int(count)):
-            field = FIELD_LENGTH.match(text, cursor)
-            require(field is not None, f"繁中记录 {key} 的字段长度无效")
-            cursor = field.end()
-            if field[1] == "-":
-                values.append(Atom(b"\x01"))
-                continue
-            length = int(field[1])
-            require(length <= 2 * (len(text) - cursor), f"繁中记录 {key} 的字段长度越界")
-            finish = cursor
-            remaining = length
-            while remaining > 0 and finish < len(text):
-                remaining -= 2 if ord(text[finish]) > 0xffff else 1
-                finish += 1
-            require(remaining == 0, f"繁中记录 {key} 的 UTF-16 长度不符")
-            values.append(text[cursor:finish])
-            cursor = finish
-        records[key] = values
-        counts[key[0]] += 1
-        if text.startswith("\r\n", cursor):
-            cursor += 2
-        else:
-            require(text[cursor:cursor + 1] in ("\r", "\n"), f"繁中记录 {key} 后缺少行尾")
-            cursor += 1
-    raise FormatError("繁中导出缺少 end 计数尾行")
-
-
-def chartlist(data, chinese_template):
+def chartlist(data):
     marker = "*so|".encode("utf-16-le")
     index = data.find(marker)
     require(index >= 0 and data.find(marker, index + len(marker)) == -1, "EP4 流程图缺少唯一的 *so| 标记")
@@ -126,14 +100,7 @@ def chartlist(data, chinese_template):
     require(start >= 0 and index < start + CHART_SIZE and start + CHART_SIZE <= len(data)
             and (index - start) % 2 == 0, "EP4 流程图的 UTF-16LE 区段无效")
     original = decode_utf16(data[start:start + CHART_SIZE], "EP4 原始流程图")
-    template = decode_utf16(chinese_template, "chartlist_cn.ks")
-    labels = {}
-    for line in template.splitlines():
-        match = CHART_HEADER.match(line)
-        if match and match[1] in CHART_HEADS:
-            require(match[1] not in labels, f"EP4 模板流程图重复标题 *{match[1]}|")
-            labels[match[1]] = line
-    require(labels.keys() == CHART_HEADS.keys(), "EP4 模板流程图缺少已知的中文标题")
+    titles = {"so": "苏菲的世界", "my": "都", "sr": "天", "hk": "春风", "na": "希亚"}
 
     groups = []
     for line in original.splitlines():
@@ -153,12 +120,12 @@ def chartlist(data, chinese_template):
             continue
         require(key not in seen, f"EP4 流程图重复分支标题 *{key}|")
         seen.add(key)
-        group[0] = labels[key]
+        group[0] = "*" + key + "|" + titles[key]
         for index, title in enumerate(CHART_HEADS[key], 1):
             prefix = "\t" + "\u3000" * index
             require(len(group) > index and group[index].startswith(prefix), f"EP4 流程图 *{key}| 缩进不符")
             group[index] = prefix + title
     require(seen == CHART_HEADS.keys(), "EP4 原始流程图缺少已知的分支标题")
     result = encode_utf16("\r\n\r\n".join("\r\n".join(group) for group in groups) + "\r\n")
-    require(hashlib.sha256(result).hexdigest() == CHART_HASH, "EP4 流程图回读指纹不符，请检查输入版本")
+
     return result
