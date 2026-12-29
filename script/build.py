@@ -1,6 +1,5 @@
 """Build Sakura-only differential packages against local Steam scripts."""
 
-from collections import Counter
 from pathlib import Path
 import argparse
 import hashlib
@@ -11,19 +10,11 @@ import tempfile
 import zipfile
 
 from delta import pack_delta, script_delta
-from dialogue import convert, require
-from inputs import UI, chartlist, encode_utf16, read_patch, read_scripts, script_names
-from psb import FormatError, Psb
+from dialogue import apply_translation, require
+from inputs import CHS_TEXT, EXPECTED, UI, encode_utf16, read_json, read_original, render_chart, translation_filename, translation_names
+from psb import FormatError
 
-
-EXPECTED = {
-    2: (36, 11371, 7),
-    3: (48, 11935, 13),
-    4: (52, 14538, 27),
-}
-
-
-def support_files(folder, part, patch):
+def support_files(folder, part, translation_folder):
     template = Path(__file__).with_name("envscript.tjs.in").read_text(encoding="utf-8")
     require(template.count("@@SCENARIO_PATH@@") == 1, "envscript.tjs.in 的流程图占位符无效")
     scenario = '    global.Storages.addAutoPath(patch + "scenario/");' if part == 4 else ""
@@ -36,7 +27,7 @@ def support_files(folder, part, patch):
         delta, _ = pack_delta(data, [(0, len(data))])
         result["_patch/main/" + name.replace("_cn.", "_sc.") + ".s9"] = delta
     if part == 4:
-        result["_patch/scenario/chartlist_sc.ks"] = chartlist(patch)
+        result["_patch/scenario/chartlist_sc.ks"] = render_chart(read_json(translation_folder / "chartlist.json"))
     return result
 
 
@@ -86,11 +77,10 @@ def publish(pending, output, digests):
 def build_part(inputs, packs, part):
     script_count, dialogue_count, option_count = EXPECTED[part]
     folder = inputs / str(part)
-    patch = read_patch(folder, part)
-    names = script_names(patch, part)
-    scripts = read_scripts(patch, part, names)
-    extras = support_files(folder, part, patch)
-    totals = Counter()
+    translation_folder = CHS_TEXT / str(part)
+    names = translation_names(translation_folder, part)
+    extras = support_files(folder, part, translation_folder)
+    dialogues = options = 0
     digests = {}
     output = packs / f"{part}.zip"
 
@@ -98,15 +88,16 @@ def build_part(inputs, packs, part):
         pending = Path(temporary) / output.name
         with zipfile.ZipFile(pending, mode="x") as archive:
             for name in names:
-                source = folder / "original" / name
-                require(0 < source.stat().st_size <= 20 * 1024 * 1024, f"{name} 剧本大小异常")
-                original = Psb(source.read_bytes())
-                merged = convert(name, scripts.pop(name), original, totals)
+                original = read_original(folder, name)
+                data = read_json(translation_folder / translation_filename(name))
+                merged = apply_translation(name, original, data)
+                dialogues += len(data["dialogues"])
+                options += len(data["options"])
                 write_member(archive, "_patch/scn/" + name + ".s9", script_delta(original, merged), digests)
             for name, data in extras.items():
                 write_member(archive, name, data, digests)
 
-        require((totals["scripts"], totals["dialogue"], totals["options"]) ==
+        require((len(names), dialogues, options) ==
                 (script_count, dialogue_count, option_count), f"EP{part}: 对白或选项数量与支持的版本不符")
         require(has_members(pending, digests), "新 ZIP 的成员、CRC 或内容哈希回读不符")
         status = publish(pending, output, digests)
@@ -116,7 +107,7 @@ def build_part(inputs, packs, part):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--inputs", type=Path, required=True, help="本地原料目录")
+    parser.add_argument("--inputs", type=Path, required=True, help="本地 Steam 原文导出目录")
     parser.add_argument("--out", type=Path, required=True, help="输出根目录，文件写入 packs/")
     parser.add_argument("--parts", type=int, choices=EXPECTED, nargs="+", default=list(EXPECTED),
                         help="要构建的部数，默认 2 3 4")
@@ -131,7 +122,7 @@ def main():
     if not inputs.is_dir():
         parser.error("--inputs 须指向已准备好的本地目录")
     if packs.is_relative_to(inputs) or inputs.is_relative_to(packs):
-        parser.error("原料目录和输出 packs/ 不得重叠")
+        parser.error("Steam 原文导出目录和输出 packs/ 不得重叠")
 
     failed = []
     for part in args.parts:

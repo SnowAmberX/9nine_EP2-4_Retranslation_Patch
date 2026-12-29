@@ -1,15 +1,12 @@
-from collections import defaultdict
+"""Attach localized JSON records without changing the Steam language columns."""
+
 import re
 
-from psb import Atom, FormatError, Psb
+from psb import Atom, FormatError
 
 
 FORMAT_CONTROL = re.compile(r"\\n|%(?:D\$[A-Za-z][A-Za-z0-9]*|p(?:-?\d+)?|fuser|d);|%[A-Za-z][A-Za-z0-9]*[ \t][^%;\r\n]*;")
-UNUSED_SOURCE_ROWS = {
-    "d08a.txt.scn": (425, 426, 427, 428, 430),
-    "d09b.txt.scn": (219,),
-    "d14.txt.scn": (370,),
-}
+OPTION_FIELDS = {"searchtext", "speechtext", "text"}
 
 
 def require(test, message):
@@ -21,114 +18,74 @@ def plain(text):
     return FORMAT_CONTROL.sub("", text)
 
 
-def voice(row):
-    return tuple(entry["voice"] for entry in row[3]) if isinstance(row[3], list) else ()
+def dialogue_rows(root):
+    for scene, node in enumerate(root["scenes"]):
+        for row, record in enumerate(node.get("texts", [])):
+            yield scene, row, record
 
 
-def rows(root):
-    return [(scene["label"], row) for scene in root["scenes"] for row in scene.get("texts", [])]
+def option_rows(root):
+    for scene, node in enumerate(root["scenes"]):
+        for row, record in enumerate(node.get("selects", [])):
+            if isinstance(record.get("text"), str) or "language" in record:
+                yield scene, row, record
 
 
-def unique_by_key(items, keys):
-    groups = defaultdict(list)
-    for item, key in zip(items, keys, strict=True):
-        if key:
-            groups[key].append(item)
-    return {key: members[0] for key, members in groups.items() if len(members) == 1}
+def check_location(record, scene, row, fields, where):
+    require(isinstance(record, dict) and record.keys() == fields, f"{where}: 译文记录字段无效")
+    require(type(record["scene"]) is int and type(record["row"]) is int
+            and (record["scene"], record["row"]) == (scene, row), f"{where}: 译文定位或排序与 Steam 剧本不符")
 
 
-def align(name, source, target):
-    original = rows(source)
-    converted = rows(target)
-    omitted = set(UNUSED_SOURCE_ROWS.get(name, ()))
-    indices = [index for index in range(len(original)) if index not in omitted]
-    if name == "c02c.txt.scn":
-        extra = [row for label, row in converted if label == "*C02c_all"]
-        rest = [row for label, row in converted if label != "*C02c_all"]
-        require(len(extra) == 17 and converted[:17] == [("*C02c_all", row) for row in extra],
-                f"{name}: changed branch layout")
-        voice_to_source = unique_by_key(indices, [voice(original[index][1]) for index in indices])
-        voice_to_target = unique_by_key(rest, [voice(row) for row in rest])
-        reused = []
-        for row in extra:
-            key = voice(row)
-            require(key in voice_to_source and key in voice_to_target and row[2][0][1] == voice_to_target[key][2][0][1],
-                    f"{name}: repeated voiced line differs")
-            reused.append(voice_to_source[key])
-        indices = reused + indices
-    if name == "d21c.txt.scn":
-        all_ages = [row for label, row in converted if label == "*d21c_all_age"]
-        adult = [row for label, row in converted if label == "*d21c_adult"]
-        require(len(original) == 131 and len(all_ages) == len(adult) == 117
-                and all(a[2][0] == b[2][0] and voice(a) == voice(b) for a, b in zip(all_ages, adult, strict=True))
-                and [row for _, row in converted[14:131]] == all_ages
-                and [row for _, row in converted[131:]] == adult,
-                f"{name}: repeated branches differ")
-        indices.extend(range(14, 131))
-    require(len(indices) == len(converted), f"{name}: incompatible dialogue counts")
-    return original, converted, indices
+def check_text(text, where):
+    require(isinstance(text, str) and bool(text) and "\0" not in text, f"{where}: 译文文本无效")
 
 
-def copy_dialogue(name, src, dst, stats):
-    require(isinstance(src[2], str) and isinstance(dst[2], list) and len(dst[2]) == 3,
-            f"{name}: unsupported dialogue shape")
-    require(voice(src) == voice(dst), f"{name}: dialogue voice mismatch")
-    if voice(src):
-        stats["voice_rows"] += 1
-    if len(src) >= 9 and src[7] in dst[2][0][1:]:
-        stats["original_text_anchors"] += 1
-    # In an original monolingual record the optional override supplies the shown name.
-    speaker = src[1] if isinstance(src[1], str) else src[0]
-    require(isinstance(speaker, str) or isinstance(speaker, Atom) and speaker.raw == b"\x01",
-            f"{name}: unsupported speaker field")
-    text = src[2]
-    require(len(dst[2][2]) in (2, 4), f"{name}: unsupported language record")
-    language = [speaker, text]
-    unformatted = plain(text)
-    if len(dst[2][2]) == 4 or text != unformatted:
-        language.extend((unformatted, unformatted))
-    dst[2].append(language)
-    stats["dialogue"] += 1
-    if isinstance(speaker, str):
-        stats["speakers"] += 1
-    stats["format_controls"] += len(FORMAT_CONTROL.findall(text))
-
-
-def options(root):
-    return {(scene["label"], row["selidx"]):row for scene in root["scenes"]
-            for row in scene.get("selects", []) if isinstance(row.get("text"), str)}
-
-
-def copy_options(name, source, target, stats):
-    src_options = options(source)
-    dst_options = options(target)
-    require(src_options.keys() == dst_options.keys(), f"{name}: incompatible textual option identities")
-    for key, dst in dst_options.items():
-        src = src_options[key]
-        fields = src.keys() | dst.keys()
-        require(all(src.get(field) == dst.get(field) for field in fields - {"language", "text"}),
-                f"{name}: option execution fields differ")
-        languages = dst.get("language")
-        require(isinstance(languages, list) and len(languages) == 3 and isinstance(languages[2], dict)
-                and languages[2].keys() == {"searchtext", "speechtext", "text"},
-                f"{name}: unsupported option language")
-        text = src["text"]
-        require(isinstance(text, str), f"{name}: non-text source option")
-        languages.append({"searchtext": plain(text), "speechtext": plain(text), "text": text})
-        stats["options"] += 1
-
-
-def convert(name, source_data, original, stats):
-    source = Psb(source_data).root
+def apply_translation(name, original, translation):
     target = original.root
-    require(original.version == 3 and source["name"] == target["name"] == name.removesuffix(".scn"),
-            f"{name}: invalid script identity or game version")
-    originals, destinations, indices = align(name, source, target)
-    stats["source_dialogue"] += len(originals)
-    stats["reused_dialogue"] += len(indices) - len(set(indices))
-    stats["omitted_dialogue"] += len(originals) - len(set(indices))
-    for (_, row), idx in zip(destinations, indices, strict=True):
-        copy_dialogue(name, originals[idx][1], row, stats)
-    copy_options(name, source, target, stats)
-    stats["scripts"] += 1
+    require(original.version == 3 and target["name"] == name.removesuffix(".scn"),
+            f"{name}: Steam 剧本名称或 PSB 版本无效")
+    require(isinstance(translation, dict) and translation.keys() == {"dialogues", "options"},
+            f"{name}: 译文对象须仅含 dialogues 和 options")
+    require(isinstance(translation["dialogues"], list) and isinstance(translation["options"], list),
+            f"{name}: dialogues 和 options 须为数组")
+
+    dialogues, choices = list(dialogue_rows(target)), list(option_rows(target))
+    require(len(dialogues) == len(translation["dialogues"]) and len(choices) == len(translation["options"]),
+            f"{name}: 译文对白或选项数量与 Steam 剧本不符")
+    appends = []
+    for (scene, row, original_row), record in zip(dialogues, translation["dialogues"], strict=True):
+        where = f"{name}: 对白 {scene}/{row}"
+        check_location(record, scene, row, {"scene", "row", "speaker", "text"}, where)
+        check_text(record["text"], where)
+        speaker = record["speaker"]
+        if speaker is None:
+            speaker = Atom(b"\x01")
+        else:
+            check_text(speaker, where)
+        require(isinstance(original_row, list) and len(original_row) >= 3, f"{where}: Steam 对白结构无效")
+        columns = original_row[2]
+        require(isinstance(columns, list) and len(columns) == 3 and isinstance(columns[2], list)
+                and len(columns[2]) in (2, 4), f"{where}: Steam 对白语言列或第三列字段数无效")
+        text = record["text"]
+        unformatted = plain(text)
+        localized = [speaker, text]
+        if len(columns[2]) == 4 or text != unformatted:
+            localized.extend((unformatted, unformatted))
+        appends.append((columns, localized))
+
+    for (scene, row, original_row), record in zip(choices, translation["options"], strict=True):
+        where = f"{name}: 选项 {scene}/{row}"
+        check_location(record, scene, row, {"scene", "row", "text"}, where)
+        text = record["text"]
+        check_text(text, where)
+        columns = original_row.get("language")
+        require(isinstance(original_row.get("text"), str) and isinstance(columns, list) and len(columns) == 3
+                and isinstance(columns[2], dict) and columns[2].keys() == OPTION_FIELDS,
+                f"{where}: Steam 选项语言列或第三列字段无效")
+        unformatted = plain(text)
+        appends.append((columns, {"searchtext": unformatted, "speechtext": unformatted, "text": text}))
+
+    for columns, localized in appends:
+        columns.append(localized)
     return target

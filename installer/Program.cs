@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -31,6 +32,7 @@ namespace SakuraSteam
     internal sealed class InstallerWindow : Form
     {
         const string WindowTitle = "9-nine-  樱空简中 · Steam 版";
+        const string ForumUrl = "https://bbs2.kdays.net/thread/90";
         const string UsageText = "从 Steam 启动，在 Config → System → Main Text Language 中选择简体中文，日英繁保留。";
         static readonly Color Background = Color.FromArgb(243, 245, 251);
         static readonly Color TextDark = Color.FromArgb(26, 34, 54);
@@ -72,7 +74,7 @@ namespace SakuraSteam
                 BackColor = Background
             };
             frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            frame.RowStyles.Add(new RowStyle(SizeType.Absolute, 107));
+            frame.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             frame.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             frame.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             frame.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
@@ -80,14 +82,40 @@ namespace SakuraSteam
             Controls.Add(frame);
 
             var heading = new TableLayoutPanel {
-                Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                BackColor = Color.FromArgb(29, 34, 66), Padding = new Padding(20, 12, 20, 12),
-                Margin = new Padding(0, 0, 0, 12)
+                Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1, RowCount = 3, BackColor = Color.FromArgb(29, 34, 66),
+                Padding = new Padding(20, 12, 20, 12), Margin = new Padding(0, 0, 0, 12)
             };
-            heading.RowStyles.Add(new RowStyle(SizeType.Percent, 58));
-            heading.RowStyles.Add(new RowStyle(SizeType.Percent, 42));
-            heading.Controls.Add(MakeLabel(WindowTitle, 19F, Color.White, true), 0, 0);
-            heading.Controls.Add(MakeLabel("非官方 · 仅限自用。安装会逐部启动游戏至标题并自动退出。", 10F, Color.FromArgb(218, 222, 248), false), 0, 1);
+            for (int i = 0; i < heading.RowCount; i++) heading.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var title = MakeLabel(WindowTitle, 19F, Color.White, true);
+            title.AutoSize = true;
+            heading.Controls.Add(title, 0, 0);
+
+            var creditRow = new TableLayoutPanel {
+                AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Anchor = AnchorStyles.Left,
+                ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 5, 0, 5)
+            };
+            creditRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            creditRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var credit = MakeLabel("感谢樱空汉化组提供简中译文", 10F, Color.White, false);
+            credit.AutoSize = true;
+            credit.Margin = new Padding(0, 0, 14, 0);
+            creditRow.Controls.Add(credit, 0, 0);
+
+            var forum = new LinkLabel {
+                Text = "樱空汉化组论坛 ↗", AutoSize = true, Anchor = AnchorStyles.Left, TabStop = true,
+                LinkBehavior = LinkBehavior.AlwaysUnderline, LinkColor = Color.FromArgb(204, 194, 255),
+                ActiveLinkColor = Color.White, Margin = new Padding(0),
+                AccessibleName = "樱空汉化组论坛", AccessibleDescription = ForumUrl
+            };
+            tooltips.SetToolTip(forum, ForumUrl);
+            forum.LinkClicked += OpenForum;
+            creditRow.Controls.Add(forum, 1, 0);
+            heading.Controls.Add(creditRow, 0, 1);
+
+            var subtitle = MakeLabel("非官方 · 仅限自用。游戏会逐部启动至标题并自动退出。", 9.5F, Color.FromArgb(218, 222, 248), false);
+            subtitle.AutoSize = true;
+            heading.Controls.Add(subtitle, 0, 2);
             frame.Controls.Add(heading, 0, 0);
 
             var titles = new TableLayoutPanel {
@@ -123,6 +151,54 @@ namespace SakuraSteam
             refresh.Click += async (sender, args) => await Refresh(false);
             Shown += async (sender, args) => await Refresh(true);
             RefreshButtons();
+        }
+
+        void OpenForum(object sender, LinkLabelLinkClickedEventArgs e)
+        {
+            try
+            {
+                using (Process.Start(new ProcessStartInfo(ForumUrl) { UseShellExecute = true })) { }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                ShowForumAddress();
+            }
+            catch (InvalidOperationException)
+            {
+                ShowForumAddress();
+            }
+        }
+
+        void ShowForumAddress()
+        {
+            using (var dialog = new Form {
+                Text = "打开论坛失败", StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, ShowInTaskbar = false,
+                MinimizeBox = false, MaximizeBox = false, AutoScaleMode = AutoScaleMode.Font,
+                Font = Font, ClientSize = new Size(400, 130)
+            })
+            {
+                var panel = new TableLayoutPanel {
+                    Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(14)
+                };
+                panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                var prompt = MakeLabel("无法打开默认浏览器。可复制下方网址。", 10F, TextDark, false);
+                prompt.AutoSize = true;
+                panel.Controls.Add(prompt, 0, 0);
+                var address = new TextBox {
+                    Text = ForumUrl, ReadOnly = true, Dock = DockStyle.Top,
+                    AccessibleName = "论坛网址", Margin = new Padding(0, 6, 0, 4)
+                };
+                panel.Controls.Add(address, 0, 1);
+                var close = new Button { Text = "关闭", DialogResult = DialogResult.OK, Anchor = AnchorStyles.Right };
+                panel.Controls.Add(close, 0, 2);
+                dialog.Controls.Add(panel);
+                dialog.AcceptButton = dialog.CancelButton = close;
+                dialog.Shown += (sender, args) => { address.Focus(); address.SelectAll(); };
+                dialog.ShowDialog(this);
+            }
         }
 
         Control CreateEpisodeRow(Episode episode)

@@ -2,11 +2,15 @@
 
 ## 鸣谢樱空汉化组
 
-**感谢樱空汉化组为第二、三、四部制作的简体中文汉化。** 本项目沿用樱空的正文、角色名、文字选项和第四部流程图译文，负责适配 Steam 版。译文归汉化组所有。本项目由玩家独立维护。
+**感谢樱空汉化组为第二、三、四部制作的简体中文汉化。** 本项目由玩家独立维护，负责 Windows 上的 Steam 版适配。汉化成果归樱空汉化组所有。
 
-在日文、英文和官方繁体中文之外，增加独立的简体中文正文选项。三部共用一份 Windows 安装器，支持按部勾选、重复检查和恢复原版。
+[樱空汉化组论坛首页 · KDays](https://bbs2.kdays.net/thread/90)
 
-安装器仅携带樱空简中差分和适配程序。官方三种语言、场景指令和系统文字由已安装的游戏在本机提供。安装器不下载剧本或上传游戏数据，不替换 XP3、EXE 或 DLL，不捆绑字库。仓库只跟踪源码、测试和文档。
+**[下载 Windows 一键安装器](https://github.com/SnowAmberX/9nine_EP2-4_Retranslation_Patch/releases/download/v1.1.0/9-nine_Sakura_Steam_EP2-4_v1.1.0.exe)** · [发布说明与校验值](https://github.com/SnowAmberX/9nine_EP2-4_Retranslation_Patch/releases/tag/v1.1.0) · [自行构建](doc/build.md)
+
+在日文、英文和官方繁体中文之外，增加独立的简体中文正文选项。三部共用一个安装器，可以只勾选自己拥有的游戏，安装和恢复都用同一个 EXE。点击安装器顶部的论坛链接可访问汉化组专版。
+
+安装时，程序从本机游戏读取日文、英文、繁体中文和系统界面，在本机生成四语剧本。安装器不上传游戏数据，不替换 XP3、EXE 或 DLL，也不捆绑字库。
 
 | Steam 版 | 已测试 Build ID | 剧本文件 | 对白 | 文字选项 |
 | --- | ---: | ---: | ---: | ---: |
@@ -17,7 +21,7 @@
 ## 安装与切换
 
 1. 先退出游戏，打开 Steam，确认云同步正常。若装过旧版，请先用原来的安装器恢复原版。
-2. 打开 `9-nine_Sakura_Steam_EP2-4.exe`，勾选需要的部数，点击 **安装所选**。不需要把 EXE 放到游戏目录。
+2. 打开下载的 `9-nine_Sakura_Steam_EP2-4_v1.1.0.exe`，勾选需要的部数，点击 **安装所选**。不需要把 EXE 放到游戏目录。
 3. 安装器逐部通过 Steam 启动到标题阶段，读取本机文件后自动退出、合并并校验。请等待安装器报告完成。Steam 可能记录游玩时间或显示云同步提示。若有存档冲突，请先取消启动并处理冲突。
 4. 重新启动游戏，进入 **Config → System → Main Text Language**。从繁中向右切换一项即可选简中。窗口顶部的语言菜单可能仍只有三种语言。
 
@@ -31,7 +35,7 @@
 
 ## 自行构建
 
-从 [GitHub](https://github.com/SnowAmberX/9nine_EP2-4_Retranslation_Patch) 下载源码，按[构建指南](doc/build.md)准备正版游戏和自己获准使用的樱空补丁。构建命令为 `./Build.ps1 -Mode Export` 和 `./Build.ps1`，中间需在本机生成输入。无需其他汉化模板或第三方字库。
+**自行构建需要自备樱空汉化材料和正版 Steam 游戏。** 简中 JSON 固定放在 `resource/chs_text/2/`、`resource/chs_text/3/`、`resource/chs_text/4/`。如果手里是樱空原包，先按[构建指南](doc/build.md)把两个 EXE 和一个 PCK 放入 `inputs/` 对应子目录，再在本机转换。使用 Release 安装器的玩家无需执行构建步骤。
 
 [实现和测试说明](doc/verification.md)记录了脚本对应关系、分支差异和验证范围。
 
@@ -39,4 +43,4 @@
 
 感谢 [Madao-1639 的第一部项目](https://github.com/Madao-1639/9nine_EP1_Retranslation_Patch)提供四语注册思路。早期适配参考过 f3ngka0 的[第二部](https://github.com/f3ngka0/9-nine-ep2-sc-patch)、[第三部](https://github.com/f3ngka0/9-nine-ep3-sc-patch)和[第四部](https://github.com/f3ngka0/9-nine-ep4-sc-patch)项目。本版直接使用本机游戏，不包含这些项目的剧本和界面素材。
 
-本项目允许下载、自行编译和本地使用自编工具。原作和译文权利分别归各自作者。请遵守原作者的使用条件，不要把本机导出内容、合并后的剧本、原包或存档提交到仓库、Issue 或构建日志。
+本项目允许下载、自行编译和本地使用自编工具。原作与汉化成果的权利分别归各自作者。请遵守原作者的使用条件，不要把本机导出内容、合并后的剧本、原包或存档提交到仓库、Issue 或构建日志。
