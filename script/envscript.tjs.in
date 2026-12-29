@@ -1,0 +1,58 @@
+(function() {
+    var patch = global.System.exePath + "video/_patch/";
+    global.Storages.addAutoPath(patch + "main/");
+    global.Storages.addAutoPath(patch + "scn/");
+    global.Storages.addAutoPath(patch + "font/");
+@@SCENARIO_PATH@@
+
+    global.sakuraRegisterSimplifiedChinese = function() {
+        try {
+            var config = global.SystemConfig;
+            var tags = config.multiLangLanguageTags;
+            if (tags.count == 3 && tags[0] == "jp" && tags[1] == "en" && tags[2] == "cn")
+                tags.add("sc");
+            if (tags.count != 4 || tags[0] != "jp" || tags[1] != "en" || tags[2] != "cn" || tags[3] != "sc")
+                return;
+            try {
+                config.multiLangParamsMap["sc"] = %[ "menu_caption" => "简体中文(&C)" ];
+            } catch (e) {}
+        } catch (e) { return; }
+
+        try {
+            var ui = global.LanguageTags;
+            if (ui.count == 3 && ui[0] == "jp" && ui[1] == "en" && ui[2] == "cn")
+                ui.add("sc");
+        } catch (e) {}
+    };
+
+    global.sakuraLoadSimplifiedFonts = function() {
+        var boldFile = "SourceHanSansCN-Bold.otf";
+        var mediumFile = "SourceHanSansCN-Medium.otf";
+        var bold = "Source Han Sans CN";
+        var medium = "Source Han Sans CN";
+        try { global.System.addFont(boldFile); } catch (e) {}
+        try { global.System.addFont(mediumFile); } catch (e) {}
+        try {
+            global.PreRenderFontEx.AddTrueTypeFont("9nineSC-B", "Source Han Sans CN", boldFile, 0);
+            bold = "9nineSC-B";
+        } catch (e) {}
+        try {
+            global.PreRenderFontEx.AddTrueTypeFont("9nineSC-M", "Source Han Sans CN", mediumFile, 0);
+            medium = "9nineSC-M";
+        } catch (e) {}
+        try { global.LanguageDefaultFontFaceMap["sc"] = bold; } catch (e) {}
+        try { global.LanguageNameFontFaceMap["sc"] = medium; } catch (e) {}
+        try { global.MessageDefaultFontFaceMap["sc"] = bold; } catch (e) {}
+    };
+
+    global.sakuraRegisterSimplifiedChinese();
+    try {
+        global.addAfterInitCallback(function() {
+            global.sakuraRegisterSimplifiedChinese();
+            try { global.LoadSysLangText("syslangtext_", ".ini", ["sc"]); } catch (e) {}
+            global.sakuraLoadSimplifiedFonts();
+        });
+    } catch (e) {}
+
+    return %[];
+})()

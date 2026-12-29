@@ -1,0 +1,63 @@
+(function(){
+    global.sakuraTcCheck = new Timer(function(){
+        global.sakuraTcCheck.enabled = false;
+        var names = @@NAMES@@;
+        var log = [], nd = 0, no = 0, step = "init";
+        try {
+            for(var i=0; i<names.count; i++) {
+                step = "file " + i;
+                var reader = new global.PSBFile(names[i]);
+                var scenes = reader.root.scenes;
+                for(var j=0; j<scenes.count; j++) {
+                    var scene = scenes[j];
+                    var texts = scene.texts;
+                    if(texts !== void && texts !== null) {
+                        for(var k=0; k<texts.count; k++){
+                            step = "D" + i + "-" + j + "-" + k;
+                            var cols = texts[k][2];
+                            if(cols.count != 3) throw "langs";
+                            var cn = cols[2];
+                            var line = step + "|" + cn.count + "|";
+                            for(var m=0; m<cn.count; m++){
+                                var cell = cn[m];
+                                if(cell === void || cell === null) line += "-:";
+                                else line += ("" + cell.length) + ":" + cell;
+                            }
+                            log.add(line);
+                            nd++;
+                        }
+                    }
+                    var selects = scene.selects;
+                    if(selects !== void && selects !== null){
+                        for(var k=0; k<selects.count; k++){
+                            var sel = selects[k];
+                            if(sel.language === void || sel.language === null) continue;
+                            step = "O" + i + "-" + j + "-" + k;
+                            var opt = sel.language[2];
+                            var values = [opt.text, opt.searchtext, opt.speechtext];
+                            var line = step + "|3|";
+                            for(var m=0; m<3; m++){
+                                var cell = values[m];
+                                if(cell === void || cell === null) line += "-:";
+                                else line += ("" + cell.length) + ":" + cell;
+                            }
+                            log.add(line);
+                            no++;
+                        }
+                    }
+                }
+            }
+            step = "save";
+            log.add("end|" + nd + "|" + no);
+            log.save(global.System.exePath + "video/sakura_tc_@@PART@@.txt");
+            step = "ready";
+        }catch(err) { step = "check " + step; }
+        var state = "EP@@PART@@ " + step + " D " + nd + " O " + no;
+        try{ global.System.title = state; }catch(err) {}
+        try{ global.kag.caption = state; }catch(err) {}
+        if(step == "ready") { try { global.System.exit(); } catch(e) {} }
+    }, "");
+    global.sakuraTcCheck.interval = 4200;
+    global.sakuraTcCheck.enabled = true;
+    return %[];
+})()
